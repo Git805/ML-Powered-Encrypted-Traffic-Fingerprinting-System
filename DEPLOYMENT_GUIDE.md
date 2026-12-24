@@ -1,237 +1,91 @@
-# Deployment Guide — Encrypted Traffic Threat Detection
+# Reproducing the timing example
 
-This guide covers three deployment modes: local testing on a PCAP file, live network monitoring on a Linux host, and Docker-based deployment for production or team use.
+This guide covers an offline experiment. The previous PCAP, live monitoring and container
+instructions depended on files absent from this revision. No network capture, live service
+or serialized model is required here.
 
----
+## Run and verify
 
-## Prerequisites
+From the repository root with Python 3.10+:
 
-| Requirement | Version | Notes |
-|---|---|---|
-| Python | 3.10+ | 3.11 recommended |
-| Zeek | 6.0+ | For feature extraction |
-| RAM | 4 GB minimum | 8 GB recommended for live mode |
-| OS | Ubuntu 22.04 / Debian 11 | Other Linux distros supported |
-
----
-
-## Option 1 — Local / PCAP Analysis (Quickest Start)
-
-### Step 1: Clone the repository
-
-```bash
-git clone https://github.com/charudatta-padhye/encrypted-traffic-detection.git
-cd encrypted-traffic-detection
+```sh
+python demo/periodicity.py
+python -m unittest discover -s tests -v
 ```
 
-### Step 2: Install dependencies
+The default input is [events.csv](demo/events.csv), resolved relative to the script.
+A successful demo prints [these three lines](demo/expected.txt) and exits with status 0.
+The tests compare the command's output with the saved text, including order and rounding.
+To try a different synthetic file, use `python demo/periodicity.py demo/events.csv` with
+your own path in place of `demo/events.csv`. Invalid input exits with status 2 before
+printing any decisions. A header-only file is rejected.
 
-```bash
-# Install Zeek (Ubuntu)
-echo 'deb http://download.opensuse.org/repositories/security:/zeek/xUbuntu_22.04/ /' \
-  | sudo tee /etc/apt/sources.list.d/security:zeek.list
-sudo apt-get update && sudo apt-get install zeek
+## Input contract
 
-# Install Python packages
-pip install -r requirements.txt
+The CSV represents a **single preselected batch** of TCP connections to port 443.
+One row represents one connection start. Use the exact header in this order:
+
+```csv
+second,src_ip,dst_ip,dst_port
+0,192.0.2.10,198.51.100.10,443
 ```
 
-**requirements.txt contains:**
-```
-scikit-learn==1.4.0
-pandas==2.2.0
-numpy==1.26.0
-pyshark==0.6
-scapy==2.5.0
-joblib==1.3.2
-rich==13.7.0   # for CLI output formatting
-```
+| Column | Meaning | Corresponding Zeek field before normalization |
+| --- | --- | --- |
+| second | Whole seconds from a shared window start, 0 through 599 | floor(ts − window_start), in seconds |
+| src_ip | Initiating address | id.orig_h |
+| dst_ip | Responding address | id.resp_h |
+| dst_port | Destination port, 443 only | id.resp_p |
 
-### Step 3: Analyse a PCAP
+The input uses documentation addresses. These rows bypass the YAML network filters.
+For a lab replay, apply your own validated source, destination, protocol, connection
+state, duration and byte filters upstream. A raw Zeek log is not a valid input file.
+The example has no access to payloads or TLS handshakes.
 
-```bash
-# Extract features with Zeek
-zeek -r sample.pcap scripts/extract_features.zeek
+## Calculation and boundaries
 
-# Run detection
-python detect.py --input conn.log --output results.json --threshold 0.80
+1. Group by source address, destination address and destination port. Sort each group's
+   timestamps. Use all events within a single fixed window [0, 600) without sliding it.
+2. Fewer than five events give `INSUFFICIENT_EVENTS`. Otherwise subtract adjacent times.
+   Equal timestamps count as separate rows. If every interval is zero, report
+   `INSUFFICIENT_TIME_RESOLUTION`.
+3. Divide the population standard deviation of the intervals by their mean. This
+   coefficient of variation (CV) is unitless. A CV strictly below 0.15 returns
+   `REVIEW`. All other measurable groups return `BELOW_THRESHOLD`. Compare before rounding.
 
-# Inspect results
-python visualise.py --input results.json
-```
+The [candidate rule](rules/c2_beaconing_periodic.yml) describes the count and timing
+criteria in comments. The example adopts the ten-minute aggregation comment and makes the
+population convention explicit. The YAML condition still operates on individual events.
+Fixed windows can split a sequence, and rounding to seconds can hide timing differences.
+`BELOW_THRESHOLD` means the timing test did not trigger. It tells us nothing about host safety.
 
-**Output example:**
-```
-[ALERT] Flow 192.168.1.45 → 185.220.101.47:443
-  Confidence : 0.94
-  JA3        : 769,47-53-5-10-49196...,0-23-65281
-  Reason     : Periodic beaconing (interval: 60.1s ± 1.2s), rare JA3 fingerprint
-  MITRE      : T1071.001 (Application Layer Protocol: Web Protocols)
+## Analyst walkthrough
 
-[BENIGN] Flow 192.168.1.45 → 142.250.80.46:443
-  Confidence : 0.02 (benign)
-```
+| Source | Intervals in seconds | Why the output makes sense | Next check |
+| --- | --- | --- | --- |
+| 192.0.2.10 | 60, 60, 60, 60 | Simulated benign updater. Regular polling triggers review. | Check process identity, approved update schedule and destination ownership before closing. |
+| 192.0.2.20 | 60, 60, 60, 60 | Investigation lead. Timing gives exactly the same result as the updater. | Check the initiating process and endpoint timeline. Keep the verdict open if evidence is missing. |
+| 192.0.2.30 | 20, 40, 80, 100 | Same 60-second mean. The population standard deviation is about 31.62 seconds, giving CV 0.527. | No timing alert. Investigate independent evidence if available. |
 
----
+These are invented scenarios. The program reads only the CSV, never the scenario labels.
+For the second pair, an example handoff is: “Five connections to 198.51.100.20:443 from
+192.0.2.20 at offsets 0–240 s. No process attribution yet. Ask endpoint triage to identify
+the owning process and verify its destination before any containment decision.”
 
-## Option 2 — Live Network Monitoring
+## Reproducing the ML results
 
-Run on a Linux host with access to a network interface (span port, tap, or inline).
+The earlier [README at the reviewed revision](https://github.com/Git805/ML-Powered-Encrypted-Traffic-Fingerprinting-System/blob/d994498cab95bd2af124dd16b3b2c4858d0cb0fd/README.md#L73-L83)
+reported aggregate results. The required scripts, model and evaluation records were absent
+from the published paths. To make a benchmark independently reviewable:
 
-### Step 1: Verify interface access
+- Publish permitted data sources, checksums, labels and sample counts by task.
+  Use a separate test set grouped by capture or host. Document duplicates and overlap.
+- Version the feature extraction, training and scoring code, dependencies, random seed,
+  model checksum and decision threshold. Provide a single command to reproduce the run.
+- Report true positives, false positives, true negatives and false negatives separately
+  for beaconing and exfiltration. Include the benign base rate and alerts per day.
+- Record hardware, batch size and timing procedure. Separate model inference from the
+  time needed to collect events and issue an alert.
 
-```bash
-ip link show
-# Use the interface that receives the traffic you want to monitor
-# Common: eth0, ens3, bond0
-```
-
-### Step 2: Start Zeek in live mode
-
-```bash
-# Start Zeek on your interface (requires root or CAP_NET_RAW)
-sudo zeek -i eth0 scripts/extract_features.zeek &
-```
-
-### Step 3: Start the detection loop
-
-```bash
-# Watches conn.log for new flows and classifies in near-real-time
-sudo python detect.py \
-  --interface eth0 \
-  --threshold 0.85 \
-  --output-mode syslog \
-  --siem-host 192.168.1.100 \
-  --siem-port 514
-```
-
-**Output modes:**
-- `--output-mode json` — writes `results.json` (default)
-- `--output-mode syslog` — sends CEF-formatted alerts to your SIEM
-- `--output-mode stdout` — prints alerts to terminal
-
-### Step 4: SIEM integration
-
-**QRadar (Log Source — Syslog):**
-```
-Log Source Type  : Universal DSM
-Protocol         : Syslog
-Listen Port      : 514
-Log Source Identifier: encrypted-traffic-detector
-```
-
-**Splunk (Universal Forwarder):**
-```bash
-# Add to inputs.conf
-[monitor:///path/to/results.json]
-index = security
-sourcetype = encrypted_traffic_ml
-```
-
----
-
-## Option 3 — Docker Deployment (Recommended for Teams)
-
-### Step 1: Build the image
-
-```bash
-docker build -t encrypted-traffic-detector:latest .
-```
-
-### Step 2: Run with PCAP volume mount
-
-```bash
-docker run --rm \
-  -v /path/to/pcaps:/data/pcaps \
-  -v /path/to/output:/data/output \
-  encrypted-traffic-detector:latest \
-  --input /data/pcaps/capture.pcap \
-  --output /data/output/results.json
-```
-
-### Step 3: Run in live mode (host networking required)
-
-```bash
-docker run --rm \
-  --network host \
-  --cap-add NET_RAW \
-  encrypted-traffic-detector:latest \
-  --interface eth0 \
-  --threshold 0.85
-```
-
----
-
-## Configuration Reference
-
-All options can be set via `config.yaml` or CLI flags. CLI flags override config.
-
-```yaml
-# config.yaml
-model:
-  path: models/rf_classifier.pkl
-  threshold: 0.85           # Alert above this confidence score
-  
-features:
-  ja3_enabled: true         # Include JA3 fingerprinting
-  timing_window: 300        # Seconds to analyse for beaconing periodicity
-  
-output:
-  mode: json                # json | syslog | stdout
-  siem_host: null           # Set if using syslog output
-  siem_port: 514
-
-alerts:
-  mitre_mapping: true       # Include MITRE ATT&CK technique IDs in output
-```
-
----
-
-## Tuning the Threshold
-
-The `--threshold` controls the confidence score above which a flow is flagged:
-
-| Threshold | Precision | Recall | Recommended for |
-|---|---|---|---|
-| 0.70 | 89.2% | 95.1% | Threat hunting (high recall) |
-| **0.85** | **94.7%** | **91.2%** | **General use (default)** |
-| 0.95 | 98.1% | 74.3% | Low-noise SOC alerting |
-
-Lower the threshold when hunting. Raise it for production SIEM alerting to reduce analyst fatigue.
-
----
-
-## Troubleshooting
-
-**Zeek not found:**
-```bash
-export PATH=$PATH:/opt/zeek/bin
-# Add to ~/.bashrc for persistence
-```
-
-**Permission denied on interface:**
-```bash
-sudo setcap cap_net_raw,cap_net_admin=eip $(which zeek)
-sudo setcap cap_net_raw=eip $(which python3)
-```
-
-**Model file missing:**
-```bash
-# Retrain from scratch
-python scripts/train.py --data data/feature_sets/combined_flows.csv
-```
-
----
-
-## Testing the Installation
-
-```bash
-# Runs against included test PCAP (contains known C2 sample)
-python detect.py --input data/sample_pcaps/test_c2.pcap --test-mode
-
-# Expected output: 3 ALERTS, 47 BENIGN, Precision check PASS
-```
-
----
-
-*For issues, open a GitHub Issue. Include your Zeek version, OS, and the full error output.*
+Keep real organizational data and credentials out of the examples. Synthetic timing
+checks measure implementation behavior, not precision, recall or production latency.

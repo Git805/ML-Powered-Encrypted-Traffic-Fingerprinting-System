@@ -1,8 +1,7 @@
-# Detection Rules Library
+# Experimental detection rules
 
-Companion Sigma detection rules for the ML-Powered Encrypted Traffic 
-Fingerprinting System. All rules target Zeek log sources and can be 
-converted using sigmac for SIEM deployment.
+Use the table to identify the telemetry each file expects. A technique tag describes
+the investigation hypothesis. A match alone does not establish that the technique occurred.
 
 ## Rules Index
 
@@ -15,75 +14,31 @@ converted using sigmac for SIEM deployment.
 | [lateral_movement_rdp.yml](lateral_movement_rdp.yml) | T1021.001 | Lateral Movement | Medium | Windows Security Events | Experimental |
 | [process_injection.yml](process_injection.yml) | T1055 | Defence Evasion, Privilege Escalation | High | Sysmon EventID 8, 10 | Experimental |
 | [masquerading.yml](masquerading.yml) | T1036 | Defence Evasion | High | Sysmon EventID 1 | Experimental |
-| [powershell_suspicious_execution.yml](powershell_suspicious_execution.yml) | T1059.001, T1027 | Execution, Defence Evasion | High | Sysmon EventID 1, 4104 | Experimental |
+| [powershell_suspicious_execution.yml](powershell_suspicious_execution_and_AMSI_Bypass_Detection) | T1059.001, T1027 | Execution, Defence Evasion | High | Sysmon 1 / PowerShell 4104 | Experimental |
 | [impair_defences.yml](impair_defences.yml) | T1562, T1490 | Defence Evasion | Critical | Sysmon EventID 1, Windows Security | Experimental |
 
-## MITRE ATT&CK Coverage
+## Before using these filters
 
-```
-Command and Control (TA0011)
-├── T1071.001  Application Layer Protocol: Web Protocols  ← c2_beaconing_periodic, tls_ja3_anomaly
-├── T1071.004  Application Layer Protocol: DNS            ← high_entropy_dns
-├── T1572      Protocol Tunneling                         ← high_entropy_dns
-└── T1573      Encrypted Channel                          ← tls_ja3_anomaly
+- **Connection timing:** the [port 443 filter](c2_beaconing_periodic.yml) selects individual
+  events. The [offline example](../demo/periodicity.py) illustrates the separate timing
+  step on preselected rows. [Field mapping and limitations](../DEPLOYMENT_GUIDE.md#input-contract).
+- **TLS:** [the JA3 filter](tls_ja3_anomaly.yml) includes fingerprint matches and broader
+  event selections. Establish a local frequency baseline before calling a fingerprint rare.
+- **DNS:** [the DNS filter](high_entropy_dns.yml) includes record types and query patterns.
+  A record type cannot establish query frequency. Entropy needs a separate calculation.
+  The referenced helper is absent from this snapshot.
+- **Windows:** check the provider and log channel before mapping fields. The PowerShell
+  file currently has no YAML extension. Include it explicitly in tooling that discovers
+  files by extension, or review and rename it before deployment.
 
-Lateral Movement (TA0008)
-└── T1021.001  Remote Services: RDP                      ← lateral_movement_rdp
+## Validation and response
 
-Initial Access / Persistence / Defence Evasion
-└── T1078      Valid Accounts                             ← valid_accounts_credential_abuse
+1. Pick one backend and document the field mapping, units, missing values and log coverage.
+2. Parse and convert the selected rule with your backend, then inspect the generated query.
+   This repository has no verified backend conversion results.
+3. Replay labeled positive and benign events. Check the proposed aggregation, analyst
+   workload and false positives before promoting a rule.
+4. Correlate on the same asset and time range. Check process ownership, approved changes
+   and the affected account. Record evidence and obtain authorization before isolation.
 
-Defence Evasion / Privilege Escalation
-├── T1055  Process Injection    ← process_injection
-└── T1036  Masquerading         ← masquerading
-
-Execution (TA0002)
-└── T1059.001  Command and Scripting Interpreter: PowerShell  ← powershell_suspicious_execution
-
-Defence Evasion (TA0005) — continued
-├── T1562      Impair Defenses                                ← impair_defences
-├── T1562.001  Disable or Modify Tools
-├── T1562.002  Disable Windows Event Logging
-└── T1490      Inhibit System Recovery (Shadow Copies)        ← impair_defences
-```
-
-## Convert to Your SIEM
-
-Install sigmac:
-
-```bash
-pip install sigmatools
-```
-
-Splunk:
-```bash
-sigmac -t splunk rules/c2_beaconing_periodic.yml
-```
-
-QRadar:
-```bash
-sigmac -t qradar rules/tls_ja3_anomaly.yml
-```
-
-Elastic/KQL:
-```bash
-sigmac -t es-qs rules/lateral_movement_rdp.yml
-```
-
-## Stacking Rules for Higher Confidence
-
-| Combination | Confidence | Action |
-|---|---|---|
-| c2_beaconing_periodic only | Medium | Investigate |
-| tls_ja3_anomaly (known bad JA3) | High | Alert SOC |
-| c2_beaconing + tls_ja3_anomaly same host | Very High | Page on-call |
-| valid_accounts + lateral_movement_rdp same account | High | Isolate host |
-
-## Author
-
-**Charudatta Padhye**
-NDR Solutions Engineer | Detection Engineering | ML for Security
-
-[LinkedIn](https://www.linkedin.com/in/charudatta-padhye-02a281190/) · 
-[GitHub](https://github.com/Git805) · 
-[Blog](https://dev.to/charudatta29)
+[Back to the lab](../README.md) · [Reproduction guide](../DEPLOYMENT_GUIDE.md)

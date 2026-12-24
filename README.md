@@ -1,198 +1,63 @@
-# ML-Powered-Encrypted-Traffic-Fingerprinting-System
-Architected ML-Powered Encrypted Traffic Fingerprinting System achieving 94.7% precision in detecting C2 beaconing and data exfiltration within TLS Flows. Integrated Zeek, ELK Stack and Ensemble ML models with sub-second detection latency, demonstrating capability to detect 'invisible threats' where traditional signature-based systems fail. 
+# Encrypted traffic detection lab
 
-# Encrypted Traffic Threat Detection — ML-Based C2 Beaconing Classifier
+Can timing alone distinguish a suspicious connection from a routine software update?
+This lab shows why an analyst needs more evidence. It pairs an offline Python example with
+[nine experimental detection rules](rules/README.md) for network and endpoint logs.
 
-[![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://python.org)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Precision](https://img.shields.io/badge/Precision-94.7%25-brightgreen.svg)]()
-[![Dataset](https://img.shields.io/badge/Dataset-CICIDS2017-orange.svg)]()
+## Try it in a clean checkout
 
-> Detect Command-and-Control (C2) beaconing hidden inside encrypted HTTPS/TLS traffic — without decrypting a single packet.
+Use Python 3.10 or later. The demo uses the standard library and synthetic connection
+timestamps. It runs offline without administrator privileges, packet captures, model
+downloads, Zeek or a SIEM.
 
----
-
-## The Problem
-
-Modern malware increasingly tunnels C2 communication over HTTPS to blend in with legitimate traffic. Traditional signature-based detection fails entirely once traffic is encrypted. Deep Packet Inspection (DPI) is blocked by TLS 1.3. Security teams are effectively flying blind.
-
-This project answers: **can we detect C2 beaconing using only TLS handshake metadata and traffic behavioural patterns — with no decryption?**
-
-**Answer: Yes. 94.7% precision.**
-
----
-
-## How It Works
-
-Rather than inspecting packet payloads, the model extracts **behavioural fingerprints** from:
-
-- TLS handshake metadata (cipher suites, extensions, SNI patterns)
-- Flow-level timing features (inter-arrival times, periodicity scores)
-- Packet size distributions (entropy, variance, burst patterns)
-- JA3/JA3S fingerprints for client-server TLS profiling
-- Connection frequency and destination reputation signals
-
-These features are fed into a **Random Forest classifier** trained on labelled benign and C2 traffic flows.
-
-```
-Raw PCAP → Zeek → Feature Extraction → ML Model → Alert / Benign
+```sh
+git clone https://github.com/Git805/ML-Powered-Encrypted-Traffic-Fingerprinting-System.git
+cd ML-Powered-Encrypted-Traffic-Fingerprinting-System
+python demo/periodicity.py
 ```
 
----
+If you downloaded a ZIP, extract it and run the last command from the folder containing
+this README. Use `python3` or `py` if that is how you launch Python.
 
-## Architecture
+**Expected output** for the [15 synthetic events](demo/events.csv):
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                     TRAFFIC INGESTION                        │
-│          Zeek Network Monitor (Live / PCAP replay)           │
-└────────────────────────┬────────────────────────────────────┘
-                         │ conn.log, ssl.log, x509.log
-                         ▼
-┌─────────────────────────────────────────────────────────────┐
-│                   FEATURE ENGINEERING                        │
-│   TLS Metadata · Flow Timing · JA3 Fingerprints · Entropy   │
-└────────────────────────┬────────────────────────────────────┘
-                         │ Feature vectors (numpy arrays)
-                         ▼
-┌─────────────────────────────────────────────────────────────┐
-│                   ML CLASSIFICATION                          │
-│        Random Forest (scikit-learn) — 150 estimators        │
-│        Trained on CICIDS2017 + malware-traffic-analysis.net  │
-└────────────────────────┬────────────────────────────────────┘
-                         │ Prediction + confidence score
-                         ▼
-┌─────────────────────────────────────────────────────────────┐
-│                      ALERTING                                │
-│     SIEM Export (QRadar/Splunk) · JSON output · CLI alert   │
-└─────────────────────────────────────────────────────────────┘
+```text
+192.0.2.10 -> 198.51.100.10:443  count=5  mean_s=60.00  cv=0.000  REVIEW
+192.0.2.20 -> 198.51.100.20:443  count=5  mean_s=60.00  cv=0.000  REVIEW
+192.0.2.30 -> 198.51.100.30:443  count=5  mean_s=60.00  cv=0.527  BELOW_THRESHOLD
 ```
 
----
+The first two pairs have identical timing. One represents a benign updater and the other
+a simulated investigation lead. The third has the same average interval but more variable
+spacing. [Check the worked example](DEPLOYMENT_GUIDE.md#analyst-walkthrough) to see what
+would change the decision.
 
-## Results
+Run all checks from the repository root:
 
-| Metric | Score |
-|---|---|
-| **Precision** | **94.7%** |
-| Recall | 91.2% |
-| F1 Score | 92.9% |
-| False Positive Rate | 2.3% |
-| Avg Inference Time | 12ms per flow |
-
-Tested against: Cobalt Strike beaconing, Metasploit HTTPS reverse shells, Sliver C2, and benign enterprise HTTPS traffic.
-
----
-
-## Quick Start
-
-### Prerequisites
-
-```bash
-# System dependencies
-sudo apt-get install zeek python3-pip
-
-# Python dependencies
-pip install -r requirements.txt
+```sh
+python -m unittest discover -s tests -v
 ```
 
-### Run on a PCAP file
+## What the public files demonstrate
 
-```bash
-# Step 1: Extract features using Zeek
-zeek -r your_capture.pcap scripts/extract_features.zeek
+- [Timing example](demo/periodicity.py): groups preselected events by endpoint pair and
+  destination port and measures how regularly they recur within one fixed window.
+  It does not establish TLS, identify malware or assign a probability.
+- [Rule library](rules/README.md): experimental event filters with source assumptions and
+  tuning notes. The Python example demonstrates the timing calculation separately.
+  It does not execute the YAML or validate a SIEM integration.
+- [Reproduction guide](DEPLOYMENT_GUIDE.md): input contract, expected decisions,
+  limitations and the evidence needed to evaluate a classifier.
 
-# Step 2: Run ML classifier
-python detect.py --input conn.log --output results.json
+## ML prototype and performance claims
 
-# Step 3: View alerts
-cat results.json | python visualise.py
-```
-
-### Live capture mode
-
-```bash
-sudo python detect.py --interface eth0 --threshold 0.85
-```
-
----
-
-## Project Structure
-
-```
-encrypted-traffic-detection/
-├── data/
-│   ├── sample_pcaps/          # Sample PCAPs for testing (benign + C2)
-│   └── feature_sets/          # Pre-extracted feature CSVs
-├── models/
-│   └── rf_classifier.pkl      # Trained Random Forest model
-├── scripts/
-│   ├── extract_features.zeek  # Zeek feature extraction script
-│   ├── feature_engineer.py    # Python feature pipeline
-│   └── train.py               # Model training script
-├── detect.py                  # Main detection script
-├── visualise.py               # Alert visualisation
-├── requirements.txt
-└── README.md
-```
-
----
-
-## Training Your Own Model
-
-```bash
-# Download CICIDS2017 dataset
-wget https://www.unb.ca/cic/datasets/ids-2017.html
-
-# Run training pipeline
-python scripts/train.py \
-  --data data/feature_sets/combined_flows.csv \
-  --output models/rf_classifier.pkl \
-  --estimators 150 \
-  --test-split 0.2
-
-# Output: Precision, Recall, F1, Confusion Matrix
-```
-
----
-
-## Detection Rules (Sigma)
-
-This project also ships companion Sigma detection rules for SIEM integration:
-
-- `rules/c2_beaconing_periodic.yml` — detects regular interval connections
-- `rules/tls_ja3_anomaly.yml` — flags rare JA3 fingerprints
-- `rules/high_entropy_dns.yml` — DNS-over-HTTPS C2 detection
-
-Convert to your SIEM format:
-```bash
-sigmac -t splunk rules/c2_beaconing_periodic.yml
-sigmac -t qradar rules/c2_beaconing_periodic.yml
-```
-
----
-
-## Datasets Used
-
-| Dataset | Source | Usage |
-|---|---|---|
-| CICIDS2017 | University of New Brunswick | Benign + attack flows |
-| malware-traffic-analysis.net | Public PCAPs | Real C2 samples |
-| Custom captures | Lab environment | Cobalt Strike, Sliver |
-
-All training data is either publicly available or generated in an isolated lab. No client or production data used.
-
----
-
-## Roadmap
-
-- [ ] Add LSTM-based temporal model for longer sequence detection
-- [ ] Suricata rule export
-- [ ] Docker deployment with live Zeek integration
-- [ ] REST API endpoint for SOAR integration
-- [ ] Support for QUIC/HTTP3 traffic analysis
-
----
+The original project description reported 94.7% precision, 91.2% recall, 92.9% F1,
+a 2.3% false-positive rate and 12 ms average inference time per flow. **These historical
+figures are unverified.** The public snapshot lacks the training and inference pipeline,
+model, labeled evaluation split and run records needed to reproduce them. The example
+above uses a fixed rule and cannot validate those figures or establish exfiltration
+coverage. See the [benchmark checklist](DEPLOYMENT_GUIDE.md#reproducing-the-ml-results)
+before citing performance.
 
 ## Author
 
@@ -200,14 +65,8 @@ All training data is either publicly available or generated in an isolated lab. 
 
 Network Security | Detection Engineering | ML for Security
 
-[LinkedIn](https://www.linkedin.com/in/charudattapadhye/) 
-
----
+[GitHub](https://github.com/Git805)
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details.
-
----
-
-*If this project helped you, please give it a star. It helps other practitioners find it.*
+[MIT](LICENSE)

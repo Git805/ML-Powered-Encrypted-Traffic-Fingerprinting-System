@@ -1,27 +1,15 @@
-title: C2 Beaconing via Periodic Encrypted HTTPS Connections
+title: Candidate TCP Connections for Periodicity Review
 id: a3f8c2d1-4e7b-4f9a-8c3d-2b1e5f6a7c8d
 status: experimental
 description: |
-    Detects Command-and-Control (C2) beaconing behaviour over encrypted HTTPS
-    traffic by identifying highly periodic outbound connections to external
-    destinations. C2 frameworks such as Cobalt Strike, Sliver, and Metasploit
-    HTTPS reverse shells beacon at regular intervals to maintain persistence
-    and receive tasking. Because traffic is TLS-encrypted, detection relies on
-    flow-level timing metadata rather than payload inspection.
-
-    The rule identifies connections exhibiting:
-      - High periodicity (consistent inter-arrival times within a 5-minute window)
-      - Low jitter (variance below 15% of mean interval — typical of automated beacons)
-      - Repeated connections to the same external destination over port 443
-      - Absence of human browsing indicators (low session byte variance, no referrer)
-
-    Tested against: Cobalt Strike default and malleable C2 profiles, Sliver HTTPS
-    implants, Metasploit HTTPS meterpreter, and Havoc Framework HTTPS listeners.
-    False positives reduced by excluding known CDN ranges and health-check patterns.
+    Selects individual TCP connections to port 443 for further review.
+    A match alone does not establish TLS, periodicity or command and control.
+    The separate timing example in demo/periodicity.py uses preselected
+    events and a fixed 10-minute window. It does not execute this filter.
 references:
     - https://attack.mitre.org/techniques/T1071/001/
     - https://attack.mitre.org/techniques/T1132/
-    - https://github.com/charudatta-padhye/encrypted-traffic-detection
+    - https://github.com/Git805/ML-Powered-Encrypted-Traffic-Fingerprinting-System
     - https://www.mandiant.com/resources/blog/detecting-cobalt-strike-default-modules
     - https://unit42.paloaltonetworks.com/cobalt-strike-used-in-attacks/
 author: Charudatta Padhye
@@ -41,8 +29,8 @@ logsource:
         Requires Zeek conn.log with the following fields populated:
         ts, uid, id.orig_h, id.resp_h, id.resp_p, proto, service,
         duration, orig_bytes, resp_bytes, conn_state.
-        Periodicity scoring requires aggregation across a 5-minute window —
-        implement via Zeek's connection aggregation scripts or SIEM correlation.
+        Map id.orig_h to src_ip, id.resp_h to dst_ip, and id.resp_p to dst_port.
+        Retain ts for separate aggregation. See DEPLOYMENT_GUIDE.md.
 detection:
     selection_protocol:
         dst_port: 443
@@ -71,10 +59,9 @@ detection:
             - '172.16.0.0/12'
             - '192.168.0.0/16'
 
-    # Periodicity indicators — implement as SIEM aggregation condition
-    # These fields are computed by the companion Zeek script or ML pipeline
+    # Per-event filters only. Timing is evaluated separately.
     filter_legitimate_patterns:
-        # Exclude connections with large byte variance (human browsing)
+        # Threshold on a single event, not a measure of variance.
         orig_bytes|gt: 10000000     # Sessions >10MB unlikely to be beacons
         # Exclude very short-lived connections (health checks, OCSP)
         duration|lt: 0.1
@@ -85,9 +72,9 @@ detection:
         and selection_internal_source
         and not filter_legitimate_patterns
 
-    # SIEM aggregation condition (implement as correlation rule):
+    # Separate timing step (see demo/periodicity.py for a synthetic example):
     # Same src_ip → same dst_ip:443 occurs >= 5 times in 10 minutes
-    # AND standard_deviation(connection_intervals) / mean(connection_intervals) < 0.15
+    # AND mean(intervals) > 0 and population_stddev(intervals) / mean(intervals) < 0.15
     # (coefficient of variation < 15% = high periodicity, low jitter)
 
 falsepositives:
@@ -99,23 +86,4 @@ falsepositives:
 
 level: medium
 
-# ── Tuning Guidance ────────────────────────────────────────────────────────
-#
-# Raise to HIGH after:
-#   1. Allowlisting your organisation's known polling software IPs
-#   2. Confirming CDN exclusion ranges cover your environment's traffic
-#   3. Combining with JA3 anomaly rule (see rules/tls_ja3_anomaly.yml)
-#
-# Lower threshold for threat hunting (catch more, accept more FP):
-#   Reduce connection count threshold from 5 to 3 in your SIEM correlation
-#   Increase CV threshold from 0.15 to 0.25
-#
-# MITRE ATT&CK Coverage:
-#   T1071.001 — C2 over HTTPS (primary)
-#   T1572     — Protocol Tunneling (secondary, for double-encapsulation C2)
-#   T1008     — Fallback Channels (when combined with DNS beaconing rule)
-#
-# Companion rules in this library:
-#   rules/tls_ja3_anomaly.yml         — Rare JA3 fingerprint detection
-#   rules/high_entropy_dns.yml        — DNS-over-HTTPS C2 detection
-#   rules/lateral_movement_smb.yml    — Post-exploitation lateral movement
+# Review benign polling and corroborating endpoint evidence before escalation.
